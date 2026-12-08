@@ -37,6 +37,7 @@ from enum import StrEnum
 
 from deepdoc.parser.pdf_parser import RAGFlowPdfParser
 from deepdoc.parser.utils import extract_pdf_outlines
+from deepdoc.parser.mineru_v4_adapter import MinerUFileParseClient, adapt_zip_for_ragflow
 
 from common.constants import MAXIMUM_PAGE_NUMBER
 
@@ -142,9 +143,11 @@ class MinerUParseOptions:
 
 
 class MinerUParser(RAGFlowPdfParser):
-    def __init__(self, mineru_path: str = "mineru", mineru_api: str = "", mineru_server_url: str = ""):
+    def __init__(self, mineru_path: str = "mineru", mineru_api: str = "", mineru_server_url: str = "",
+                 mineru_api_mode: str = ""):
         self.mineru_api = mineru_api.rstrip("/")
         self.mineru_server_url = mineru_server_url.rstrip("/")
+        self.mineru_api_mode = (mineru_api_mode or os.environ.get("MINERU_API_MODE", "legacy")).strip().lower()
         self.outlines = []
         self.logger = logging.getLogger(self.__class__.__name__)
 
@@ -232,6 +235,26 @@ class MinerUParser(RAGFlowPdfParser):
     def check_installation(self, backend: str = "pipeline", server_url: Optional[str] = None) -> tuple[bool, str]:
         reason = ""
 
+        if self.mineru_api_mode == "v4":
+            # In v4 mode the endpoint is the MinerU 4.x file-parse-server; the
+            # legacy backend/server_url options are handled by MinerU itself.
+            if not self.mineru_api:
+                reason = "[MinerU] MINERU_APISERVER not configured."
+                self.logger.warning(reason)
+                return False, reason
+            api_openapi = f"{self.mineru_api}/openapi.json"
+            try:
+                api_ok = self._is_http_endpoint_valid(api_openapi)
+                self.logger.info(f"[MinerU] v4 API openapi.json reachable={api_ok} url={api_openapi}")
+                if not api_ok:
+                    reason = f"[MinerU] MinerU v4 API not accessible: {api_openapi}"
+                    return False, reason
+            except Exception as exc:
+                reason = f"[MinerU] MinerU v4 API check failed: {exc}"
+                self.logger.warning(reason)
+                return False, reason
+            return True, reason
+
         valid_backends = ["pipeline", "vlm-http-client", "vlm-transformers", "vlm-vllm-engine", "vlm-mlx-engine", "vlm-vllm-async-engine", "vlm-lmdeploy-engine"]
         if backend not in valid_backends:
             reason = f"[MinerU] Invalid backend '{backend}'. Valid backends are: {valid_backends}"
@@ -277,6 +300,8 @@ class MinerUParser(RAGFlowPdfParser):
     def _run_mineru_api(
         self, input_path: Path, output_dir: Path, options: MinerUParseOptions, callback: Optional[Callable] = None
     ) -> Path:
+        if self.mineru_api_mode == "v4":
+            return self._run_mineru_v4(input_path, output_dir, options, callback)
         pdf_file_path = str(input_path)
 
         if not os.path.exists(pdf_file_path):
@@ -345,6 +370,26 @@ class MinerUParser(RAGFlowPdfParser):
             return Path(output_path)
         except requests.RequestException as e:
             raise RuntimeError(f"[MinerU] api failed with exception {e}")
+
+    def _run_mineru_v4(
+        self, input_path: Path, output_dir: Path, options: MinerUParseOptions, callback: Optional[Callable] = None
+    ) -> Path:
+        pdf_file_path = str(input_path)
+        if not os.path.exists(pdf_file_path):
+            raise RuntimeError(f"[MinerU] PDF file not exists: {pdf_file_path}")
+        pdf_file_name = Path(pdf_file_path).stem.strip()
+        output_path = tempfile.mkdtemp(prefix=f"{pdf_file_name}_{options.method}_", dir=str(output_dir))
+        if callback:
+            callback(0.20, f"[MinerU] invoke api: {self.mineru_api}/v1/file_parse (v4)")
+        client = MinerUFileParseClient(self.mineru_api, timeout=1800, logger=self.logger)
+        zip_bytes = client.fetch_zip(pdf_file_path)
+        if callback:
+            callback(0.30, "[MinerU] zip file returned, converting to legacy layout...")
+        adapt_zip_for_ragflow(zip_bytes, pdf_file_name, output_path, logger=self.logger)
+        self.logger.info("[MinerU] v4 api completed successfully.")
+        if callback:
+            callback(0.40, "[MinerU] Api completed successfully.")
+        return Path(output_path)
 
     def __images__(self, fnm, zoomin: int = 1, page_from=0, page_to=MAXIMUM_PAGE_NUMBER, callback=None):
         self.page_from = page_from

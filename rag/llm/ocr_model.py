@@ -58,6 +58,8 @@ class MinerUOcrModel(Base, MinerUParser):
         self.mineru_backend = _resolve_config("mineru_backend", "MINERU_BACKEND", "pipeline")
         self.mineru_server_url = _resolve_config("mineru_server_url", "MINERU_SERVER_URL", "")
         self.mineru_delete_output = bool(int(_resolve_config("mineru_delete_output", "MINERU_DELETE_OUTPUT", 1)))
+        # "legacy": MinerU <4 sync /file_parse; "v4": MinerU 4.x file-parse-server /v1/file_parse
+        self.mineru_api_mode = str(_resolve_config("mineru_api_mode", "MINERU_API_MODE", "legacy") or "legacy").strip().lower()
 
         # Redact sensitive config keys before logging
         redacted_config = {}
@@ -67,8 +69,10 @@ class MinerUOcrModel(Base, MinerUParser):
             else:
                 redacted_config[k] = v
         logging.info(f"Parsed MinerU config (sensitive fields redacted): {redacted_config}")
+        logging.info(f"MinerU API mode: {self.mineru_api_mode}")
 
-        MinerUParser.__init__(self, mineru_api=self.mineru_api, mineru_server_url=self.mineru_server_url)
+        MinerUParser.__init__(self, mineru_api=self.mineru_api, mineru_server_url=self.mineru_server_url,
+                              mineru_api_mode=self.mineru_api_mode)
 
     def check_available(self, backend: Optional[str] = None, server_url: Optional[str] = None) -> tuple[bool, str]:
         backend = backend or self.mineru_backend
