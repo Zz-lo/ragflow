@@ -163,6 +163,17 @@ RUN --mount=type=cache,id=ragflow_uv,target=/root/.cache/uv,sharing=locked \
     # Ensure pip is available in the venv for runtime package installation (fixes #12651)
     .venv/bin/python3 -m ensurepip --upgrade
 
+# Bake PyTorch into the venv: GPU nodes have no internet access, and DeepDoc
+# gates GPU usage on an importable torch. PyPI's linux wheel for this version
+# is a CUDA 12 build, matching onnxruntime-gpu 1.23.2.
+ARG PIP_INDEX=https://mirrors.ustc.edu.cn/pypi/simple
+ARG TORCH_VERSION=2.7.1
+RUN if [ "$(uname -m)" = "x86_64" ]; then \
+        .venv/bin/python -m pip install --no-cache-dir \
+            --index-url "${PIP_INDEX}" "torch==${TORCH_VERSION}" && \
+        .venv/bin/python -c "import torch, sys; print('torch', torch.__version__, torch.version.cuda); sys.exit(0 if torch.version.cuda and torch.version.cuda.startswith('12.') else 1)"; \
+    fi
+
 # Install frontend dependencies — depends only on package manifests so
 # web source / docs changes don't invalidate this layer.
 COPY web/package.json web/package-lock.json web/.npmrc ./web/
@@ -194,6 +205,14 @@ COPY --from=builder ${VIRTUAL_ENV} ${VIRTUAL_ENV}
 ENV PATH="${VIRTUAL_ENV}/bin:${PATH}"
 
 ENV PYTHONPATH=/ragflow/
+
+# Register the CUDA libs bundled with the torch wheels (cublas/cudnn/cufft...).
+# The entrypoint overwrites LD_LIBRARY_PATH, so rely on the ldconfig cache.
+RUN for d in ${VIRTUAL_ENV}/lib/python3.13/site-packages/nvidia/*/lib; do [ -d "$d" ] && echo "$d"; done > /etc/ld.so.conf.d/nvidia-torch.conf && ldconfig
+
+# Runtime must never attempt to reach an index: torch is already installed.
+ENV PIP_NO_INDEX=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
 
 COPY admin admin
 COPY api api

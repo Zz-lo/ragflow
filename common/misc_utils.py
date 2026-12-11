@@ -18,6 +18,7 @@ import asyncio
 import base64
 import functools
 import hashlib
+import importlib.util
 import logging
 import os
 import subprocess
@@ -229,6 +230,8 @@ def once(func):
 
 @once
 def pip_install_torch():
+    if importlib.util.find_spec("torch") is not None:
+        return
     device = os.getenv("DEVICE", "cpu")
     if device=="cpu":
         return
