@@ -303,31 +303,27 @@ class KnowledgebaseService(CommonService):
     @classmethod
     @DB.connection_context()
     def update_parser_config(cls, id, config):
-        # Update parser configuration for a dataset
-        # Args:
-        #     id: Knowledge base ID
-        #     config: New parser configuration
-        e, m = cls.get_by_id(id)
-        if not e:
-            raise LookupError(f"dataset({id}) not found.")
+        """Merge parser settings without losing columns from concurrent table tasks."""
 
         def dfs_update(old, new):
-            # Deep update of nested configuration
             for k, v in new.items():
-                if k not in old:
-                    old[k] = v
-                    continue
-                if isinstance(v, dict):
-                    assert isinstance(old[k], dict)
-                    dfs_update(old[k], v)
-                elif isinstance(v, list):
-                    assert isinstance(old[k], list)
-                    old[k] = list(set(old[k] + v))
+                current = old.get(k)
+                if isinstance(v, dict) and isinstance(current, dict):
+                    dfs_update(current, v)
+                elif isinstance(v, list) and isinstance(current, list):
+                    old[k] = list(dict.fromkeys(current + v))
                 else:
+                    # Optional fields such as table_column_names can start as null.
                     old[k] = v
 
-        dfs_update(m.parser_config, config)
-        cls.update_by_id(id, {"parser_config": m.parser_config})
+        with DB.atomic():
+            kb = cls.model.select(cls.model.parser_config).where(cls.model.id == id).for_update().get_or_none()
+            if kb is None:
+                raise LookupError(f"dataset({id}) not found.")
+
+            parser_config = kb.parser_config or {}
+            dfs_update(parser_config, config)
+            cls.model.update(parser_config=parser_config).where(cls.model.id == id).execute()
 
     @classmethod
     @DB.connection_context()
